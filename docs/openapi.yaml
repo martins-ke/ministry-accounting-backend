@@ -1,0 +1,1494 @@
+openapi: 3.0.3
+info:
+  title: Ministry Accounting & Evidence Tracking API
+  version: 1.0.0
+  description: >
+    REST API contract for Helping Hands Ministry (HHM) - Kenya.
+    Supports JWT authentication (RECORDER and VIEWER roles), KES ledger with
+    dynamic carry-over running balance, authenticated Cloudinary evidence
+    storage with backend validation and streaming, general event photos, and
+    monthly PDF report exports.
+servers:
+  - url: http://localhost:8080
+    description: Local Development Server
+
+tags:
+  - name: Health
+  - name: Auth
+  - name: Dashboard
+  - name: Transactions
+  - name: Attachments
+  - name: Reports
+  - name: Audit
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Application health check
+      security: []
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate user and issue JWT access + refresh tokens
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '423':
+          description: Account temporarily locked due to repeated failed attempts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and issue a new access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: Token refreshed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token and log out
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '204':
+          description: Logged out successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change current user's password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Password updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user profile
+      responses:
+        '200':
+          description: Current user info
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Get the authenticated user's all-time financial summary
+      description: Returns totals from active transactions only. The current balance is total income minus total expenditure, using the same carry-over calculation as the transaction ledger.
+      responses:
+        '200':
+          description: Financial summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummaryApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/transactions:
+    get:
+      tags: [Transactions]
+      summary: List paginated transactions with filters and computed carry-over running balance
+      parameters:
+        - name: month
+          in: query
+          description: Calendar month in YYYY-MM format. Limits rows and summary totals to that month; the opening balance includes prior transactions.
+          schema:
+            type: string
+            pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: type
+          in: query
+          schema:
+            $ref: '#/components/schemas/TransactionType'
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: missingEvidence
+          in: query
+          schema:
+            type: boolean
+        - name: q
+          in: query
+          description: Case-insensitive partial match against description, category, type, amount, transaction date, reference number, recorder username, or recorder name
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Paginated transactions with computed balances
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionPageApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '400':
+          description: Invalid filter or pagination parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+    post:
+      tags: [Transactions]
+      summary: Create a transaction (RECORDER only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTransactionRequest'
+      responses:
+        '201':
+          description: Transaction created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionDetailApiResponse'
+        '400':
+          description: Invalid transaction data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: RECORDER role required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /api/transactions/categories:
+    get:
+      tags: [Transactions]
+      summary: List distinct previously used categories for autocomplete
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Sorted list of category strings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoriesApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /api/transactions/{id}:
+    get:
+      tags: [Transactions]
+      summary: Get transaction detail including attached evidence
+      parameters:
+        - $ref: '#/components/parameters/EntityId'
+      responses:
+        '200':
+          description: Transaction detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionDetailApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '404':
+          description: Transaction not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+    put:
+      tags: [Transactions]
+      summary: Update a transaction (RECORDER only)
+      parameters:
+        - $ref: '#/components/parameters/EntityId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTransactionRequest'
+      responses:
+        '200':
+          description: Transaction updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionDetailApiResponse'
+        '400':
+          description: Invalid transaction data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: RECORDER role required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '404':
+          description: Transaction not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+    delete:
+      tags: [Transactions]
+      summary: Soft-delete a transaction (RECORDER only)
+      parameters:
+        - $ref: '#/components/parameters/EntityId'
+      responses:
+        '204':
+          description: Soft-deleted
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: RECORDER role required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '404':
+          description: Transaction not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /api/transactions/{transactionId}/attachments:
+    post:
+      tags: [Attachments]
+      summary: Upload transaction evidence through the authenticated API (RECORDER only)
+      parameters:
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, caption]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                caption:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+      responses:
+        '201':
+          description: Evidence validated, uploaded to private Cloudinary storage, and saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: File exceeds the 10 MB limit
+        '415':
+          description: Unsupported file type or mismatched file signature
+
+  /api/attachments:
+    get:
+      tags: [Attachments]
+      summary: List general event evidence uploaded outside a transaction
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 24
+      responses:
+        '200':
+          description: A page of confirmed general event evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentPageApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+    post:
+      tags: [Attachments]
+      summary: Upload general event evidence (RECORDER only)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, caption]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                caption:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+      responses:
+        '201':
+          description: Event evidence validated, stored, and saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          description: File exceeds the 10 MB limit
+        '415':
+          description: Unsupported file type or mismatched file signature
+
+  /api/attachments/monthly:
+    get:
+      tags: [Attachments]
+      summary: List transaction evidence by transaction date and general event evidence by upload date
+      parameters:
+        - $ref: '#/components/parameters/ReportYear'
+        - $ref: '#/components/parameters/ReportMonth'
+      responses:
+        '200':
+          description: Confirmed, active evidence for a monthly report period
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentListApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/attachments/{id}:
+    get:
+      tags: [Attachments]
+      summary: View an attachment through an authenticated Cloudinary proxy
+      parameters:
+        - $ref: '#/components/parameters/EntityId'
+      responses:
+        '200':
+          description: Attachment bytes streamed by the API; no Cloudinary URL is exposed
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            X-Content-Type-Options:
+              schema:
+                type: string
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    delete:
+      tags: [Attachments]
+      summary: Soft-delete an attachment and remove its Cloudinary asset (RECORDER only)
+      parameters:
+        - $ref: '#/components/parameters/EntityId'
+      responses:
+        '204':
+          description: Soft-deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/attachments/{id}/download:
+    get:
+      tags: [Attachments]
+      summary: Download an attachment through an authenticated Cloudinary proxy
+      parameters:
+        - $ref: '#/components/parameters/EntityId'
+      responses:
+        '200':
+          description: Attachment bytes with an attachment Content-Disposition
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/reports/monthly/preview:
+    get:
+      tags: [Reports]
+      summary: Preview monthly report totals, transactions, evidence, and saved sign-off metadata
+      parameters:
+        - $ref: '#/components/parameters/ReportYear'
+        - $ref: '#/components/parameters/ReportMonth'
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: groupByCategory
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Monthly report preview payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonthlyReportPreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/reports/monthly:
+    post:
+      tags: [Reports]
+      summary: Save monthly summary/sign-offs and export monthly PDF report (RECORDER only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportMonthlyReportRequest'
+      responses:
+        '200':
+          description: Generated monthly PDF document
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="HHM-Kenya-Report-2026-12.pdf"
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/reports/monthly/download:
+    get:
+      tags: [Reports]
+      summary: Download monthly PDF report using live ledger data and saved sign-offs (VIEWER & RECORDER)
+      parameters:
+        - $ref: '#/components/parameters/ReportYear'
+        - $ref: '#/components/parameters/ReportMonth'
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: groupByCategory
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Generated monthly PDF document
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="HHM-Kenya-Report-2026-12.pdf"
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/audit-log:
+    get:
+      tags: [Audit]
+      summary: List immutable audit log entries (RECORDER only)
+      parameters:
+        - name: entity
+          in: query
+          schema:
+            type: string
+        - name: entityId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        '200':
+          description: Paginated audit entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogPageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    EntityId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    ReportYear:
+      name: year
+      in: query
+      required: true
+      schema:
+        type: integer
+        minimum: 2000
+        maximum: 2100
+    ReportMonth:
+      name: month
+      in: query
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 12
+
+  responses:
+    BadRequest:
+      description: Validation or malformed request error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid, or expired authentication credentials
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated user lacks required role
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Requested resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    Role:
+      type: string
+      enum: [RECORDER, VIEWER]
+
+    TransactionType:
+      type: string
+      enum: [INCOME, EXPENDITURE]
+
+    AllowedMimeType:
+      type: string
+      enum: [image/jpeg, image/png, application/pdf]
+
+    HealthResponse:
+      type: object
+      required: [status, ministry, currency]
+      properties:
+        status:
+          type: string
+          example: UP
+        ministry:
+          type: string
+          example: Helping Hands Ministry (HHM) - Kenya
+        currency:
+          type: string
+          example: KES
+
+    ErrorResponse:
+      type: object
+      required: [timestamp, status, error, code, message, path]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+        error:
+          type: string
+        code:
+          type: string
+          example: VALIDATION_ERROR
+        message:
+          type: string
+        path:
+          type: string
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: string
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          minLength: 1
+
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    UserSummary:
+      type: object
+      required: [id, username, fullName, role]
+      properties:
+        id:
+          type: integer
+          format: int64
+        username:
+          type: string
+        fullName:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        lastLogin:
+          type: string
+          format: date-time
+          nullable: true
+
+    UserRef:
+      type: object
+      required: [id, username, fullName]
+      properties:
+        id:
+          type: integer
+          format: int64
+        username:
+          type: string
+        fullName:
+          type: string
+
+    AuthResponse:
+      type: object
+      required: [accessToken, refreshToken, tokenType, expiresInSeconds, user]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresInSeconds:
+          type: integer
+          format: int64
+          example: 900
+        user:
+          $ref: '#/components/schemas/UserSummary'
+
+    CreateTransactionRequest:
+      type: object
+      required: [txDate, description, type, amount]
+      properties:
+        txDate:
+          type: string
+          format: date
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+        type:
+          $ref: '#/components/schemas/TransactionType'
+        amount:
+          type: number
+          minimum: 0.01
+          maximum: 9999999999999.99
+          multipleOf: 0.01
+        category:
+          type: string
+          maxLength: 100
+          nullable: true
+        referenceNo:
+          type: string
+          maxLength: 100
+          nullable: true
+
+    UpdateTransactionRequest:
+      type: object
+      required: [txDate, description, type, amount]
+      properties:
+        txDate:
+          type: string
+          format: date
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+        type:
+          $ref: '#/components/schemas/TransactionType'
+        amount:
+          type: number
+          minimum: 0.01
+          maximum: 9999999999999.99
+          multipleOf: 0.01
+        category:
+          type: string
+          maxLength: 100
+          nullable: true
+        referenceNo:
+          type: string
+          maxLength: 100
+          nullable: true
+
+    TransactionRow:
+      type: object
+      required:
+        - id
+        - txDate
+        - description
+        - type
+        - amount
+        - runningBalance
+        - attachmentCount
+        - missingEvidence
+        - recordedBy
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        txDate:
+          type: string
+          format: date
+        description:
+          type: string
+        type:
+          $ref: '#/components/schemas/TransactionType'
+        amount:
+          type: number
+          format: double
+        category:
+          type: string
+          nullable: true
+        referenceNo:
+          type: string
+          nullable: true
+        runningBalance:
+          type: number
+          multipleOf: 0.01
+        attachmentCount:
+          type: integer
+        missingEvidence:
+          type: boolean
+        recordedBy:
+          $ref: '#/components/schemas/UserRef'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    TransactionDetail:
+      allOf:
+        - $ref: '#/components/schemas/TransactionRow'
+        - type: object
+          required: [attachments]
+          properties:
+            attachments:
+              type: array
+              items:
+                $ref: '#/components/schemas/AttachmentSummary'
+
+    TransactionPageResponse:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - totalElements
+        - totalPages
+        - openingBalance
+        - periodIncome
+        - periodExpenditure
+        - closingBalance
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransactionRow'
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+        openingBalance:
+          type: number
+          multipleOf: 0.01
+        periodIncome:
+          type: number
+          multipleOf: 0.01
+        periodExpenditure:
+          type: number
+          multipleOf: 0.01
+        closingBalance:
+          type: number
+          multipleOf: 0.01
+
+    TransactionPageApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          $ref: '#/components/schemas/TransactionPageResponse'
+        message:
+          type: string
+          example: Success
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    DashboardSummary:
+      type: object
+      required: [totalIncome, totalExpenditure, currentBalance]
+      properties:
+        totalIncome:
+          type: number
+          multipleOf: 0.01
+          example: 1000.20
+        totalExpenditure:
+          type: number
+          multipleOf: 0.01
+          example: 125.05
+        currentBalance:
+          type: number
+          multipleOf: 0.01
+          example: 875.15
+
+    DashboardSummaryApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          $ref: '#/components/schemas/DashboardSummary'
+        message:
+          type: string
+          example: Success
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    TransactionDetailApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          $ref: '#/components/schemas/TransactionDetail'
+        message:
+          type: string
+          example: Transaction created
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    CategoriesApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          type: array
+          items:
+            type: string
+        message:
+          type: string
+          example: Success
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    AttachmentApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          $ref: '#/components/schemas/AttachmentSummary'
+        message:
+          type: string
+          example: Evidence uploaded
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    AttachmentListApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentSummary'
+        message:
+          type: string
+          example: Success
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    AttachmentPageApiResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          $ref: '#/components/schemas/AttachmentPageResponse'
+        message:
+          type: string
+          example: Success
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [true]
+
+    ApiErrorResponse:
+      type: object
+      required: [body, message, time, success]
+      properties:
+        body:
+          oneOf:
+            - type: string
+              nullable: true
+            - type: object
+              additionalProperties:
+                type: string
+        message:
+          type: string
+        time:
+          type: string
+          format: date-time
+        success:
+          type: boolean
+          enum: [false]
+
+    AttachmentSummary:
+      type: object
+      required:
+        - id
+        - storageKey
+        - originalFilename
+        - mimeType
+        - fileSizeBytes
+        - caption
+        - uploadedBy
+        - uploadedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        transactionId:
+          type: integer
+          format: int64
+          nullable: true
+        storageKey:
+          type: string
+        originalFilename:
+          type: string
+        mimeType:
+          $ref: '#/components/schemas/AllowedMimeType'
+        fileSizeBytes:
+          type: integer
+          format: int64
+        caption:
+          type: string
+        uploadedBy:
+          $ref: '#/components/schemas/UserRef'
+        uploadedAt:
+          type: string
+          format: date-time
+
+    AttachmentPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentSummary'
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+
+    ReportAttachmentItem:
+      type: object
+      required: [id, mimeType, caption, uploadedAt, previewUrl]
+      properties:
+        id:
+          type: integer
+          format: int64
+        transactionId:
+          type: integer
+          format: int64
+          nullable: true
+        transactionDescription:
+          type: string
+          nullable: true
+        txDate:
+          type: string
+          format: date
+          nullable: true
+        mimeType:
+          $ref: '#/components/schemas/AllowedMimeType'
+        originalFilename:
+          type: string
+        caption:
+          type: string
+        uploadedAt:
+          type: string
+          format: date-time
+        previewUrl:
+          type: string
+          format: uri
+
+    CategorySummary:
+      type: object
+      required: [category, totalIncome, totalExpenditure, netAmount]
+      properties:
+        category:
+          type: string
+        totalIncome:
+          type: number
+          format: double
+        totalExpenditure:
+          type: number
+          format: double
+        netAmount:
+          type: number
+          format: double
+
+    SavedReportMetadata:
+      type: object
+      required: [reportedBy, signedBy, approvedBy, exportedAt]
+      properties:
+        summaryNotes:
+          type: string
+          nullable: true
+        reportedBy:
+          type: string
+        signedBy:
+          type: string
+        approvedBy:
+          type: string
+        exportedBy:
+          $ref: '#/components/schemas/UserRef'
+        exportedAt:
+          type: string
+          format: date-time
+
+    MonthlyReportPreview:
+      type: object
+      required:
+        - year
+        - month
+        - ministryName
+        - currency
+        - generatedAt
+        - openingBalance
+        - totalIncome
+        - totalExpenditure
+        - closingBalance
+        - missingEvidenceCount
+        - transactions
+        - attachments
+      properties:
+        year:
+          type: integer
+        month:
+          type: integer
+        ministryName:
+          type: string
+        currency:
+          type: string
+          example: KES
+        generatedAt:
+          type: string
+          format: date-time
+        openingBalance:
+          type: number
+          format: double
+        totalIncome:
+          type: number
+          format: double
+        totalExpenditure:
+          type: number
+          format: double
+        closingBalance:
+          type: number
+          format: double
+        missingEvidenceCount:
+          type: integer
+        transactions:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransactionRow'
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportAttachmentItem'
+        categorySummaries:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategorySummary'
+        savedMetadata:
+          $ref: '#/components/schemas/SavedReportMetadata'
+          nullable: true
+
+    ExportMonthlyReportRequest:
+      type: object
+      required: [year, month, reportedBy, signedBy, approvedBy]
+      properties:
+        year:
+          type: integer
+          minimum: 2000
+          maximum: 2100
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+        category:
+          type: string
+          nullable: true
+        groupByCategory:
+          type: boolean
+          default: false
+        summaryNotes:
+          type: string
+          maxLength: 5000
+          nullable: true
+        reportedBy:
+          type: string
+          minLength: 1
+          maxLength: 120
+        signedBy:
+          type: string
+          minLength: 1
+          maxLength: 120
+        approvedBy:
+          type: string
+          minLength: 1
+          maxLength: 120
+
+    AuditLogEntry:
+      type: object
+      required: [id, action, entity, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+          nullable: true
+        action:
+          type: string
+        entity:
+          type: string
+        entityId:
+          type: integer
+          format: int64
+          nullable: true
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+        ipAddress:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    AuditLogPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLogEntry'
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
